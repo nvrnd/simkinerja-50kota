@@ -1,0 +1,1507 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8"/>
+<meta name="viewport" content="width=device-width,initial-scale=1.0"/>
+<title>SIMKINERJA — Dinkes Kab. 50 Kota</title>
+
+<!-- Firebase SDK -->
+<script type="module">
+import { initializeApp } from "https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
+import { getAuth, signInWithEmailAndPassword, signOut, onAuthStateChanged }
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
+import { getFirestore, doc, setDoc, getDoc, getDocs, addDoc, updateDoc, deleteDoc,
+  collection, query, where, orderBy, onSnapshot, serverTimestamp, Timestamp }
+  from "https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+
+// =====================================================
+// 🔥 KONFIGURASI FIREBASE — GANTI DENGAN MILIK ANDA
+// =====================================================
+const firebaseConfig = {
+  apiKey: "AIzaSyDionOQbUnzl5LCNZqWz4e9sW0FWuX1zF0",
+  authDomain: "simkinerja-50kota.firebaseapp.com",
+  projectId: "simkinerja-50kota",
+  storageBucket: "simkinerja-50kota.firebasestorage.app",
+  messagingSenderId: "707889512992",
+  appId: "1:707889512992:web:b55f1dcad4b296c4dab245"
+};
+// =====================================================
+
+const app = initializeApp(firebaseConfig);
+const auth = getAuth(app);
+const db   = getFirestore(app);
+
+// =====================================================
+// GLOBAL STATE
+// =====================================================
+let currentUser   = null;  // Firebase Auth user
+let currentProfile= null;  // Firestore profile doc
+let activeNav     = "dashboard";
+let activeInputTab= "realisasi";
+let reviewUnsubscribe = null;
+
+// =====================================================
+// PERIODE HELPER
+// =====================================================
+const TODAY = new Date();
+const CURRENT_YEAR = TODAY.getFullYear();
+
+function getCurrentTW(){
+  const m = TODAY.getMonth()+1;
+  if(m<=3) return 1; if(m<=6) return 2; if(m<=9) return 3; return 4;
+}
+function getPeriodLabel(year, tw){ return `Triwulan ${tw} — ${year}`; }
+function getPeriodKey(year, tw){ return `${year}_TW${tw}`; }
+
+let selectedYear = CURRENT_YEAR;
+let selectedTW   = getCurrentTW();
+
+function buildYearOptions(){
+  let html='';
+  for(let y=2024; y<=CURRENT_YEAR+1; y++){
+    html+=`<option value="${y}" ${y===selectedYear?'selected':''}>${y}</option>`;
+  }
+  return html;
+}
+function buildTWOptions(){
+  let html='';
+  for(let t=1;t<=4;t++){
+    html+=`<option value="${t}" ${t===selectedTW?'selected':''}>Triwulan ${t}</option>`;
+  }
+  return html;
+}
+
+// =====================================================
+// ORG STRUCTURE (STATIC)
+// =====================================================
+const ORG = {
+  'Sekretariat':   {color:'#60a5fa', icon:'🔵'},
+  'Bidang P2P':    {color:'#34d399', icon:'🟢'},
+  'Bidang Yankes': {color:'#fbbf24', icon:'🟡'},
+  'Bidang Kesmas': {color:'#f97316', icon:'🟠'},
+  'Bidang SDK':    {color:'#f43f5e', icon:'🔴'},
+};
+
+const UNIT_OPTIONS = [
+  'Kepala Dinas','Sekretariat',
+  'Bidang P2P','Seksi P2PM','Seksi Surveilans & Imunisasi','Seksi PTM & Keswa',
+  'Bidang Yankes','Seksi Yankes Primer','Seksi Mutu & Akreditasi','Seksi Rujukan',
+  'Bidang Kesmas','Seksi Promkes','Seksi Kesga & Gizi','Seksi Kesling',
+  'Bidang SDK','Seksi Alkes & Fasyankes','Seksi SDMK','Seksi Kefarmasian',
+  'Subbag Umum & Kepegawaian','Subbag Keuangan & Aset','Subbag Perencanaan & Pelaporan'
+];
+
+const ROLE_OPTIONS = ['admin','kadis','sekretariat','kabid','kasi','staf'];
+
+const INDICATORS = [
+  {id:'IDL',   level:'kadis', unit:'Kepala Dinas',name:'Cakupan Imunisasi Dasar Lengkap',  target:95,  bobot:15,satuan:'%'},
+  {id:'AKI',   level:'kadis', unit:'Kepala Dinas',name:'Penurunan Angka Kematian Ibu',     target:90,  bobot:15,satuan:'%'},
+  {id:'GIZI',  level:'kadis', unit:'Kepala Dinas',name:'Prevalensi Stunting < 14%',        target:85,  bobot:10,satuan:'%'},
+  {id:'JKN',   level:'kadis', unit:'Kepala Dinas',name:'Cakupan Kepesertaan JKN',          target:95,  bobot:10,satuan:'%'},
+  {id:'UCI',   level:'kabid', unit:'Bidang P2P',  name:'Cakupan Desa UCI',                 target:95,  bobot:20,satuan:'%'},
+  {id:'DOR',   level:'kabid', unit:'Bidang P2P',  name:'Drop Out Rate Imunisasi',          target:5,   bobot:15,satuan:'%'},
+  {id:'TB',    level:'kabid', unit:'Bidang P2P',  name:'Success Rate TB',                  target:90,  bobot:15,satuan:'%'},
+  {id:'AKRED', level:'kabid', unit:'Bidang Yankes',name:'Puskesmas Terakreditasi',         target:100, bobot:25,satuan:'%'},
+  {id:'KUNJDK',level:'kabid', unit:'Bidang Yankes',name:'Kunjungan Dokter Keluarga',       target:80,  bobot:20,satuan:'%'},
+  {id:'PROMKES',level:'kabid',unit:'Bidang Kesmas',name:'Desa PHBS Aktif',                 target:75,  bobot:20,satuan:'%'},
+  {id:'STUNTING',level:'kabid',unit:'Bidang Kesmas',name:'Baduta Ditimbang',               target:85,  bobot:20,satuan:'%'},
+  {id:'ALKES', level:'kabid', unit:'Bidang SDK',  name:'Pemenuhan Alkes Puskesmas',        target:90,  bobot:20,satuan:'%'},
+  {id:'NAKES', level:'kabid', unit:'Bidang SDK',  name:'Rasio Tenaga Kesehatan',           target:85,  bobot:20,satuan:'%'},
+  {id:'SWEEPING',level:'kasi',unit:'Seksi Surveilans & Imunisasi',name:'Jumlah Sweeping Imunisasi',target:48,bobot:30,satuan:'keg'},
+  {id:'LAPORAN',level:'kasi', unit:'Seksi Surveilans & Imunisasi',name:'Ketepatan Pelaporan',target:100,bobot:25,satuan:'%'},
+  {id:'ODGJ',  level:'kasi',  unit:'Seksi PTM & Keswa',name:'ODGJ Tertangani',             target:80,  bobot:25,satuan:'%'},
+  {id:'INPUT_DATA',level:'staf',unit:'Seksi Surveilans & Imunisasi',name:'Input Data Tepat Waktu',target:100,bobot:40,satuan:'%'},
+  {id:'SASARAN',level:'staf', unit:'Seksi Surveilans & Imunisasi',name:'Sasaran Tervalidasi',target:500,bobot:35,satuan:'org'},
+];
+
+// =====================================================
+// UTILS
+// =====================================================
+function getScore(real,target,id){
+  if(id==='DOR') return real<=target?100:Math.max(0,100-((real-target)/target)*100);
+  return Math.min(100,(real/target)*100);
+}
+function tlColor(score){
+  if(score>=95) return{color:'#22c55e',bg:'rgba(34,197,94,.12)',border:'rgba(34,197,94,.3)',label:'🟢 Sangat Baik'};
+  if(score>=80) return{color:'#eab308',bg:'rgba(234,179,8,.12)',border:'rgba(234,179,8,.3)',label:'🟡 Cukup'};
+  return{color:'#ef4444',bg:'rgba(239,68,68,.12)',border:'rgba(239,68,68,.3)',label:'🔴 Perlu Perhatian'};
+}
+function tlBadge(score){
+  const t=tlColor(score);
+  return `<span class="tlBadge" style="background:${t.bg};color:${t.color};border:1px solid ${t.border}">${t.label}</span>`;
+}
+function pb(label,score,sub=''){
+  const col=tlColor(score).color;
+  return `<div class="pbRow">
+    <div class="pbLabel"><span>${label}</span>
+      <div style="display:flex;gap:8px;align-items:center">
+        ${sub?`<span style="color:#64748b;font-size:11px">${sub}</span>`:''}
+        <span style="font-size:13px;font-weight:700;color:${col}">${score.toFixed(0)}%</span>
+      </div>
+    </div>
+    <div class="pbTrack"><div class="pbFill" style="width:${Math.min(100,score)}%;background:linear-gradient(90deg,${col}80,${col});box-shadow:0 0 8px ${col}40"></div></div>
+  </div>`;
+}
+function fmtRp(n){return new Intl.NumberFormat('id-ID',{style:'currency',currency:'IDR',maximumFractionDigits:0}).format(n);}
+function fmtDate(ts){
+  if(!ts) return '—';
+  const d=ts.toDate?ts.toDate():new Date(ts);
+  return d.toLocaleDateString('id-ID',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
+}
+function toast(msg,type='success'){
+  const el=document.getElementById('toast');
+  el.textContent=msg;
+  el.style.background=type==='error'?'#ef4444':'#22c55e';
+  el.style.display='block';
+  setTimeout(()=>el.style.display='none',3000);
+}
+function loading(show){document.getElementById('loadingOverlay').style.display=show?'flex':'none';}
+function roleIcon(role){return{kadis:'👑',kabid:'🎖',kasi:'🔹',sekretariat:'📁',staf:'👤',admin:'⚙️'}[role]||'👤';}
+
+// =====================================================
+// AUTH
+// =====================================================
+onAuthStateChanged(auth, async user=>{
+  if(user){
+    currentUser=user;
+    const snap=await getDoc(doc(db,'users',user.uid));
+    if(snap.exists()){
+      currentProfile=snap.data();
+      showApp();
+    } else {
+      await signOut(auth);
+      showLogin('Akun tidak ditemukan di database.');
+    }
+  } else {
+    currentUser=null; currentProfile=null;
+    showLogin();
+  }
+});
+
+async function doLogin(){
+  const email=document.getElementById('inpEmail').value.trim();
+  const pw=document.getElementById('inpPass').value;
+  if(!email||!pw){toast('Email dan password wajib diisi','error');return;}
+  loading(true);
+  try{
+    await signInWithEmailAndPassword(auth,email,pw);
+  } catch(e){
+    loading(false);
+    toast('Login gagal: '+e.message,'error');
+  }
+}
+
+async function doLogout(){
+  if(reviewUnsubscribe) reviewUnsubscribe();
+  await signOut(auth);
+}
+
+function showLogin(err=''){
+  document.getElementById('loginPage').style.display='flex';
+  document.getElementById('appPage').style.display='none';
+  loading(false);
+  if(err) toast(err,'error');
+}
+
+function showApp(){
+  document.getElementById('loginPage').style.display='none';
+  document.getElementById('appPage').style.display='flex';
+  setupSidebar();
+  loading(false);
+  switchNav('dashboard');
+}
+
+// =====================================================
+// SIDEBAR
+// =====================================================
+function setupSidebar(){
+  const p=currentProfile;
+  document.getElementById('topName').textContent=p.name;
+  document.getElementById('userAvatar').textContent=roleIcon(p.role);
+  document.getElementById('userAvatar').style.background=(p.color||'#6366f1')+'25';
+  document.getElementById('userName').textContent=p.name;
+  document.getElementById('userRole').textContent=p.role.toUpperCase();
+  document.getElementById('userRole').style.color=p.color||'#818cf8';
+  document.getElementById('userUnit').textContent=p.unit||'—';
+  document.getElementById('userCard').style.background=(p.color||'#6366f1')+'12';
+  document.getElementById('userCard').style.border=`1px solid ${p.color||'#6366f1'}30`;
+
+  // Build nav
+  const navDefs=[
+    {id:'dashboard',label:'Dashboard',icon:'📊',roles:['kadis','kabid','kasi','staf','sekretariat']},
+    {id:'cascading',label:'Cascading',icon:'🔗',roles:['kadis','kabid','kasi','staf','sekretariat']},
+    {id:'individu', label:'Individu', icon:'👤',roles:['kadis','kabid','kasi','sekretariat']},
+    {id:'input',    label:'Input Data',icon:'📥',roles:['kadis','kabid','kasi','staf','sekretariat']},
+    {id:'review',   label:'Review Berkala',icon:'📝',roles:['kadis','kabid','kasi','sekretariat']},
+    {id:'users',    label:'Manajemen User',icon:'⚙️',roles:['admin']},
+  ];
+  const nav=document.getElementById('sideNav');
+  nav.innerHTML=navDefs.filter(n=>n.roles.includes(p.role)).map(n=>
+    `<button class="navBtn" id="nav-${n.id}" onclick="switchNav('${n.id}')">
+       <span class="navIcon">${n.icon}</span><span>${n.label}</span>
+     </button>`
+  ).join('');
+}
+
+function switchNav(page){
+  activeNav=page;
+  document.querySelectorAll('.navBtn').forEach(b=>b.classList.remove('active'));
+  const btn=document.getElementById('nav-'+page);
+  if(btn) btn.classList.add('active');
+  ['dashboard','cascading','individu','input','review','users'].forEach(p=>{
+    const el=document.getElementById('page-'+p);
+    if(el) el.style.display=p===page?'block':'none';
+  });
+  // render
+  if(page==='dashboard')  renderDashboard();
+  if(page==='cascading')  renderCascading();
+  if(page==='individu')   renderIndividu();
+  if(page==='input')      renderInput();
+  if(page==='review')     renderReview();
+  if(page==='users')      renderUsers();
+}
+
+// =====================================================
+// PERIOD SELECTOR
+// =====================================================
+function changePeriod(){
+  selectedYear=+document.getElementById('selYear').value;
+  selectedTW  =+document.getElementById('selTW').value;
+  document.getElementById('periodLabel').textContent=getPeriodLabel(selectedYear,selectedTW);
+  if(activeNav==='dashboard') renderDashboard();
+  if(activeNav==='cascading') renderCascading();
+  if(activeNav==='input')     renderInput();
+}
+
+// =====================================================
+// FIRESTORE HELPERS
+// =====================================================
+async function getRealizations(){
+  const key=getPeriodKey(selectedYear,selectedTW);
+  const snap=await getDoc(doc(db,'realizations',key));
+  return snap.exists()?snap.data():{};
+}
+async function setRealizations(data){
+  const key=getPeriodKey(selectedYear,selectedTW);
+  await setDoc(doc(db,'realizations',key),data,{merge:true});
+}
+async function getFinance(){
+  const key=getPeriodKey(selectedYear,selectedTW);
+  const snap=await getDoc(doc(db,'finance',key));
+  return snap.exists()?(snap.data().items||[]):[];
+}
+async function setFinance(items){
+  const key=getPeriodKey(selectedYear,selectedTW);
+  await setDoc(doc(db,'finance',key),{items});
+}
+async function getIssues(){
+  const key=getPeriodKey(selectedYear,selectedTW);
+  const snap=await getDocs(query(collection(db,'issues'),where('periodKey','==',key)));
+  return snap.docs.map(d=>({...d.data(),docId:d.id}));
+}
+async function getStaff(){
+  const snap=await getDocs(collection(db,'staff'));
+  const result={};
+  snap.docs.forEach(d=>{
+    const s=d.data();
+    if(!result[s.bidang]) result[s.bidang]=[];
+    result[s.bidang].push({...s,docId:d.id});
+  });
+  return result;
+}
+async function getAllUsers(){
+  const snap=await getDocs(collection(db,'users'));
+  return snap.docs.map(d=>({...d.data(),uid:d.id}));
+}
+
+// =====================================================
+// DEFAULT FINANCE (jika belum ada di DB)
+// =====================================================
+const DEFAULT_FINANCE=[
+  {unit:'Bidang P2P',kegiatan:'Program Imunisasi',pagu:850000000,realisasi:612000000},
+  {unit:'Bidang P2P',kegiatan:'Pengendalian TB',pagu:420000000,realisasi:301000000},
+  {unit:'Bidang Yankes',kegiatan:'Akreditasi Puskesmas',pagu:1200000000,realisasi:890000000},
+  {unit:'Bidang Kesmas',kegiatan:'Penurunan Stunting',pagu:650000000,realisasi:445000000},
+  {unit:'Bidang SDK',kegiatan:'Pengadaan Alkes',pagu:980000000,realisasi:723000000},
+  {unit:'Sekretariat',kegiatan:'Operasional Kantor',pagu:350000000,realisasi:289000000},
+];
+
+const DEFAULT_REAL={
+  IDL:{tw1:78,tw2:85,tw3:0,tw4:0},AKI:{tw1:82,tw2:88,tw3:0,tw4:0},
+  GIZI:{tw1:70,tw2:76,tw3:0,tw4:0},JKN:{tw1:88,tw2:92,tw3:0,tw4:0},
+  UCI:{tw1:80,tw2:87,tw3:0,tw4:0},DOR:{tw1:8,tw2:6,tw3:0,tw4:0},
+  TB:{tw1:75,tw2:82,tw3:0,tw4:0},AKRED:{tw1:85,tw2:90,tw3:0,tw4:0},
+  KUNJDK:{tw1:65,tw2:72,tw3:0,tw4:0},PROMKES:{tw1:60,tw2:68,tw3:0,tw4:0},
+  STUNTING:{tw1:72,tw2:79,tw3:0,tw4:0},ALKES:{tw1:78,tw2:85,tw3:0,tw4:0},
+  NAKES:{tw1:80,tw2:83,tw3:0,tw4:0},SWEEPING:{tw1:10,tw2:22,tw3:0,tw4:0},
+  LAPORAN:{tw1:90,tw2:95,tw3:0,tw4:0},ODGJ:{tw1:65,tw2:71,tw3:0,tw4:0},
+  INPUT_DATA:{tw1:95,tw2:98,tw3:0,tw4:0},SASARAN:{tw1:200,tw2:350,tw3:0,tw4:0},
+};
+
+// =====================================================
+// DASHBOARD
+// =====================================================
+async function renderDashboard(){
+  document.getElementById('page-dashboard').innerHTML=`<div style="text-align:center;padding:60px;color:#64748b">⏳ Memuat data...</div>`;
+  const [real,fin,issues,staff]=await Promise.all([getRealizations(),getFinance(),getIssues(),getStaff()]);
+  const r=Object.keys(real).length?real:DEFAULT_REAL;
+  const f=fin.length?fin:DEFAULT_FINANCE;
+  const twKey=`tw${selectedTW}`;
+
+  const kadisInds=INDICATORS.filter(i=>i.level==='kadis');
+  const scores=kadisInds.map(ind=>{
+    const rv=r[ind.id]||{tw1:0,tw2:0,tw3:0,tw4:0};
+    const val=rv[twKey]||0;
+    return{...ind,val,score:getScore(val,ind.target,ind.id)};
+  });
+  const avgScore=scores.length?scores.reduce((a,b)=>a+b.score,0)/scores.length:0;
+
+  const bidangScores=Object.keys(ORG).filter(b=>b!=='Sekretariat').map(bidang=>{
+    const inds=INDICATORS.filter(i=>i.unit===bidang);
+    const s=inds.map(ind=>{const rv=r[ind.id]||{};return getScore(rv[twKey]||0,ind.target,ind.id);});
+    return{bidang,score:s.length?s.reduce((a,b)=>a+b,0)/s.length:0};
+  }).sort((a,b)=>b.score-a.score);
+
+  const totalPagu=f.reduce((a,b)=>a+b.pagu,0);
+  const totalReal=f.reduce((a,b)=>a+b.realisasi,0);
+  const serapan=(totalReal/totalPagu)*100;
+  const openIssues=issues.filter(i=>i.status!=='selesai');
+  const criticals=scores.filter(s=>s.score<80);
+
+  const avgCol=tlColor(avgScore).color;
+  const sepCol=tlColor(serapan).color;
+
+  const pbHtml=scores.map(s=>pb(s.name,s.score,`${s.val}/${s.target}${s.satuan}`)).join('');
+
+  const bidangHtml=bidangScores.map(b=>{
+    const org=ORG[b.bidang]||{color:'#818cf8',icon:'🔷'};
+    return `<div style="display:flex;align-items:center;gap:12px;margin-bottom:16px">
+      <span style="font-size:18px;width:28px">${org.icon}</span>
+      <div style="flex:1">
+        <div style="display:flex;justify-content:space-between;margin-bottom:4px">
+          <span style="color:#cbd5e1;font-size:13px">${b.bidang}</span>${tlBadge(b.score)}
+        </div>
+        <div class="pbTrack"><div class="pbFill" style="width:${b.score}%;background:${org.color}"></div></div>
+      </div>
+      <span style="color:${org.color};font-size:14px;font-weight:700;min-width:44px;text-align:right">${b.score.toFixed(0)}%</span>
+    </div>`;
+  }).join('');
+
+  const issueHtml=openIssues.slice(0,5).map(iss=>{
+    const stC=iss.status==='dalam proses'?'#fbbf24':'#ef4444';
+    const stB=iss.status==='dalam proses'?'rgba(234,179,8,.2)':'rgba(239,68,68,.2)';
+    return `<div class="issueCard">
+      <div style="display:flex;justify-content:space-between;margin-bottom:4px">
+        <span style="color:#fca5a5;font-size:12px;font-weight:700">${iss.unit}</span>
+        <span style="background:${stB};color:${stC};font-size:10px;font-weight:700;padding:2px 8px;border-radius:10px">${iss.status.toUpperCase()}</span>
+      </div>
+      <div style="color:#cbd5e1;font-size:12px;margin-bottom:4px">${iss.masalah}</div>
+      <div style="color:#64748b;font-size:11px">📅 ${iss.deadline||'—'}</div>
+    </div>`;
+  }).join('')||'<p style="color:#64748b;font-size:13px">Tidak ada isu terbuka.</p>';
+
+  const finHtml=f.map(fi=>{
+    const pct=(fi.realisasi/fi.pagu)*100;
+    const col=pct>=80?'#22c55e':pct>=60?'#eab308':'#ef4444';
+    return `<div style="margin-bottom:14px">
+      <div style="display:flex;justify-content:space-between;margin-bottom:4px">
+        <span style="color:#cbd5e1;font-size:12px">${fi.unit} — ${fi.kegiatan}</span>
+        <span style="color:${col};font-size:12px;font-weight:700">${pct.toFixed(0)}%</span>
+      </div>
+      <div class="pbTrack" style="height:5px"><div class="pbFill" style="width:${Math.min(100,pct)}%;background:${col}"></div></div>
+      <p style="color:#475569;font-size:11px;margin:3px 0 0">${fmtRp(fi.realisasi)} / ${fmtRp(fi.pagu)}</p>
+    </div>`;
+  }).join('');
+
+  document.getElementById('page-dashboard').innerHTML=`
+    <div>
+      <div style="margin-bottom:24px">
+        <h2 class="sectionTitle">📊 Executive Control Tower</h2>
+        <p class="sectionSub">Ringkasan kinerja seluruh unit — ${getPeriodLabel(selectedYear,selectedTW)}</p>
+      </div>
+      <div class="metricGrid">
+        <div class="metricCard" style="border-left-color:#a78bfa">
+          <div style="display:flex;justify-content:space-between">
+            <div><div class="lbl">Skor Kinerja Total</div><div class="val" style="color:${avgCol}">${avgScore.toFixed(1)}%</div><div class="sub">rata-rata tertimbang</div></div>
+            <span class="metricIcon">🎯</span>
+          </div>
+        </div>
+        <div class="metricCard" style="border-left-color:#22c55e">
+          <div style="display:flex;justify-content:space-between">
+            <div><div class="lbl">Serapan Anggaran</div><div class="val" style="color:${sepCol}">${serapan.toFixed(1)}%</div><div class="sub">${fmtRp(totalReal)}</div></div>
+            <span class="metricIcon">💰</span>
+          </div>
+        </div>
+        <div class="metricCard" style="border-left-color:#ef4444">
+          <div style="display:flex;justify-content:space-between">
+            <div><div class="lbl">Indikator Kritis</div><div class="val" style="color:#ef4444">${criticals.length}</div><div class="sub">perlu tindakan segera</div></div>
+            <span class="metricIcon">🚨</span>
+          </div>
+        </div>
+        <div class="metricCard" style="border-left-color:#f97316">
+          <div style="display:flex;justify-content:space-between">
+            <div><div class="lbl">Isu Terbuka</div><div class="val" style="color:#f97316">${openIssues.length}</div><div class="sub">masalah aktif</div></div>
+            <span class="metricIcon">📋</span>
+          </div>
+        </div>
+      </div>
+      <div class="twoCol">
+        <div class="card"><div class="cardTitle">🎯 Indikator Utama</div>${pbHtml}</div>
+        <div class="card"><div class="cardTitle">🏢 Kinerja per Bidang</div>${bidangHtml}</div>
+      </div>
+      <div class="twoCol">
+        <div class="card" style="border-color:rgba(239,68,68,.2)">
+          <div class="cardTitle" style="color:#fca5a5">🚨 Isu & Early Warning</div>${issueHtml}
+        </div>
+        <div class="card" style="border-color:rgba(34,197,94,.15)">
+          <div class="cardTitle">💰 Serapan Anggaran per Unit</div>${finHtml}
+        </div>
+      </div>
+    </div>`;
+}
+
+// =====================================================
+// CASCADING
+// =====================================================
+async function renderCascading(){
+  document.getElementById('page-cascading').innerHTML=`<div style="text-align:center;padding:60px;color:#64748b">⏳ Memuat data...</div>`;
+  const real=await getRealizations();
+  const r=Object.keys(real).length?real:DEFAULT_REAL;
+  const twKey=`tw${selectedTW}`;
+  const levels=['kadis','kabid','kasi','staf'];
+  const levelLabels={kadis:'Kepala Dinas',kabid:'Kepala Bidang',kasi:'Kepala Seksi',staf:'Staf'};
+  const levelColors={kadis:'#a78bfa',kabid:'#60a5fa',kasi:'#34d399',staf:'#fbbf24'};
+
+  let html=`<h2 class="sectionTitle">🔗 Cascading Kinerja</h2>
+    <p class="sectionSub">Alur indikator — ${getPeriodLabel(selectedYear,selectedTW)}</p>`;
+
+  levels.forEach((level,li)=>{
+    const inds=INDICATORS.filter(i=>i.level===level);
+    if(!inds.length) return;
+    const color=levelColors[level];
+    const cards=inds.map(ind=>{
+      const rv=r[ind.id]||{};
+      const val=rv[twKey]||0;
+      const score=getScore(val,ind.target,ind.id);
+      const col=tlColor(score).color;
+      return `<div class="cascadeCard" style="border-left-color:${color}">
+        <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:10px">
+          <div style="flex:1;margin-right:8px">
+            <p style="color:#f8fafc;font-size:13px;font-weight:700;margin-bottom:2px">${ind.name}</p>
+            <p style="color:#475569;font-size:11px">${ind.unit} • Bobot ${ind.bobot}%</p>
+          </div>${tlBadge(score)}
+        </div>
+        <div style="display:flex;justify-content:space-between;margin-bottom:8px">
+          <span style="color:#64748b;font-size:12px">Target: <strong style="color:#94a3b8">${ind.target}${ind.satuan}</strong></span>
+          <span style="color:#64748b;font-size:12px">TW${selectedTW}: <strong style="color:${color}">${val}${ind.satuan}</strong></span>
+        </div>
+        <div class="pbTrack" style="height:5px"><div class="pbFill" style="width:${Math.min(100,score)}%;background:${col}"></div></div>
+        <p style="color:${col};font-size:13px;font-weight:800;text-align:right;margin:6px 0 0">${score.toFixed(0)}%</p>
+      </div>`;
+    }).join('');
+    html+=`<div class="cascadeLevel">
+      <div class="cascadeLevelHeader">
+        <div class="cascadeLevelBar" style="background:${color}"></div>
+        <div>
+          <div style="color:${color};font-size:14px;font-weight:800;text-transform:uppercase;letter-spacing:.06em">${levelLabels[level]}</div>
+          <div style="color:#475569;font-size:12px">${inds.length} indikator</div>
+        </div>
+      </div>
+      <div class="cascadeCards">${cards}</div>
+      ${li<levels.length-1?`<div style="display:flex;justify-content:center;margin:8px 0"><span style="color:${levelColors[levels[li+1]]}80;font-size:24px">↓</span></div>`:''}
+    </div>`;
+  });
+  document.getElementById('page-cascading').innerHTML=html;
+}
+
+// =====================================================
+// INDIVIDU TRACKER
+// =====================================================
+async function renderIndividu(){
+  document.getElementById('page-individu').innerHTML=`<div style="text-align:center;padding:60px;color:#64748b">⏳ Memuat data...</div>`;
+  const staffMap=await getStaff();
+  const role=currentProfile.role;
+  const myUnit=currentProfile.unit;
+
+  const bidangList=Object.keys(ORG);
+  const visibleBidang=role==='kadis'?bidangList
+    :bidangList.filter(b=>myUnit===b||myUnit.includes(b)||b.includes(myUnit));
+
+  let html=`<h2 class="sectionTitle">👤 Individual Performance Tracker</h2>
+    <p class="sectionSub">Monitoring kinerja individual per staf — dapat ditambahkan sesuai kebutuhan</p>`;
+
+  for(const bidang of bidangList){
+    if(role!=='kadis'&&!visibleBidang.includes(bidang)) continue;
+    const org=ORG[bidang]||{color:'#6366f1',icon:'🔷'};
+    const list=staffMap[bidang]||[];
+    const avg=list.length?list.reduce((a,s)=>a+(s.capaian/s.target)*100,0)/list.length:0;
+    const avgCol=tlColor(avg).color;
+    const canEdit=role==='kadis'||role==='admin'||myUnit===bidang;
+
+    const rows=list.map(s=>{
+      const score=(s.capaian/s.target)*100;
+      const col=tlColor(score).color;
+      return `<tr>
+        <td style="color:#f8fafc;font-weight:600">${s.name}</td>
+        <td style="color:#64748b;font-size:12px">${s.nip||'—'}</td>
+        <td style="color:#94a3b8;font-size:12px">${s.jabatan||'—'}</td>
+        <td style="color:#f8fafc;font-weight:700">${s.capaian}</td>
+        <td style="color:#64748b">${s.target}</td>
+        <td>
+          <div style="display:flex;align-items:center;gap:8px">
+            <div style="width:50px;height:4px;background:rgba(255,255,255,.06);border-radius:4px">
+              <div style="width:${Math.min(100,score)}%;height:100%;background:${col};border-radius:4px"></div>
+            </div>
+            <span style="color:${col};font-size:12px;font-weight:700">${score.toFixed(0)}%</span>
+          </div>
+        </td>
+        <td>${tlBadge(score)}</td>
+        <td>
+          ${canEdit?`
+            <div style="display:flex;gap:6px">
+              <button class="btnEdit" onclick="editStaffModal('${s.docId}','${bidang}')">✏️ Edit</button>
+              <button class="btnDel" onclick="deleteStaff('${s.docId}','${bidang}','${s.name}')">🗑️</button>
+            </div>
+          `:''}
+        </td>
+      </tr>`;
+    }).join('');
+
+    html+=`<div class="staffSection" style="border:1px solid ${org.color}25">
+      <div class="staffHeader">
+        <div>
+          <div style="color:#f8fafc;font-size:16px;font-weight:700;margin-bottom:4px">${org.icon} ${bidang}</div>
+          <div style="color:#64748b;font-size:12px">${list.length} staf terdaftar &nbsp;•&nbsp; Rata-rata: <span style="color:${avgCol};font-weight:700">${avg.toFixed(0)}%</span></div>
+        </div>
+        ${canEdit?`<button class="btnAdd" style="background:${org.color}20;border:1px solid ${org.color}50;color:${org.color}" onclick="addStaffModal('${bidang}')">+ Tambah Staf</button>`:''}
+      </div>
+      <div style="overflow-x:auto">
+        <table class="dataTable">
+          <thead><tr><th>Nama</th><th>NIP</th><th>Jabatan</th><th>Capaian</th><th>Target</th><th>Skor</th><th>Status</th><th>Aksi</th></tr></thead>
+          <tbody>${rows||'<tr><td colspan="8" style="text-align:center;color:#475569;padding:20px">Belum ada staf</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>`;
+  }
+  document.getElementById('page-individu').innerHTML=html;
+}
+
+function addStaffModal(bidang){
+  document.getElementById('modalTitle').textContent='Tambah Staf — '+bidang;
+  document.getElementById('staffForm').dataset.mode='add';
+  document.getElementById('staffForm').dataset.bidang=bidang;
+  document.getElementById('staffForm').dataset.docid='';
+  document.getElementById('sf-name').value='';
+  document.getElementById('sf-nip').value='';
+  document.getElementById('sf-jab').value='';
+  document.getElementById('sf-cap').value=0;
+  document.getElementById('sf-tar').value=90;
+  document.getElementById('staffModal').style.display='flex';
+}
+function editStaffModal(docId,bidang){
+  // Fetch from Firestore
+  getDoc(doc(db,'staff',docId)).then(snap=>{
+    if(!snap.exists()) return;
+    const s=snap.data();
+    document.getElementById('modalTitle').textContent='Edit Staf — '+bidang;
+    document.getElementById('staffForm').dataset.mode='edit';
+    document.getElementById('staffForm').dataset.bidang=bidang;
+    document.getElementById('staffForm').dataset.docid=docId;
+    document.getElementById('sf-name').value=s.name||'';
+    document.getElementById('sf-nip').value=s.nip||'';
+    document.getElementById('sf-jab').value=s.jabatan||'';
+    document.getElementById('sf-cap').value=s.capaian||0;
+    document.getElementById('sf-tar').value=s.target||90;
+    document.getElementById('staffModal').style.display='flex';
+  });
+}
+async function saveStaff(){
+  const form=document.getElementById('staffForm');
+  const mode=form.dataset.mode;
+  const bidang=form.dataset.bidang;
+  const docId=form.dataset.docid;
+  const data={
+    name:document.getElementById('sf-name').value.trim(),
+    nip:document.getElementById('sf-nip').value.trim(),
+    jabatan:document.getElementById('sf-jab').value.trim(),
+    capaian:+document.getElementById('sf-cap').value,
+    target:+document.getElementById('sf-tar').value,
+    bidang,
+  };
+  if(!data.name){toast('Nama wajib diisi','error');return;}
+  loading(true);
+  try{
+    if(mode==='add') await addDoc(collection(db,'staff'),data);
+    else await updateDoc(doc(db,'staff',docId),data);
+    closeModal('staffModal');
+    toast('Data staf tersimpan');
+    renderIndividu();
+  } catch(e){toast(e.message,'error');}
+  loading(false);
+}
+async function deleteStaff(docId,bidang,name){
+  if(!confirm(`Hapus staf "${name}" dari ${bidang}?`)) return;
+  loading(true);
+  try{
+    await deleteDoc(doc(db,'staff',docId));
+    toast('Staf berhasil dihapus');
+    renderIndividu();
+  } catch(e){toast(e.message,'error');}
+  loading(false);
+}
+
+// =====================================================
+// INPUT DATA
+// =====================================================
+let localReal={}, localFin=[], localIssues=[];
+
+async function renderInput(){
+  document.getElementById('page-input').innerHTML=`<div style="text-align:center;padding:60px;color:#64748b">⏳ Memuat data...</div>`;
+  const [real,fin,issues]=await Promise.all([getRealizations(),getFinance(),getIssues()]);
+  localReal=Object.keys(real).length?JSON.parse(JSON.stringify(real)):JSON.parse(JSON.stringify(DEFAULT_REAL));
+  localFin=fin.length?JSON.parse(JSON.stringify(fin)):JSON.parse(JSON.stringify(DEFAULT_FINANCE));
+  localIssues=JSON.parse(JSON.stringify(issues));
+
+  const role=currentProfile.role;
+  const myUnit=currentProfile.unit;
+  const userInds=role==='kadis'||role==='admin'?INDICATORS:INDICATORS.filter(i=>i.unit===myUnit||i.level===role);
+
+  renderInputContent(userInds);
+}
+
+function renderInputContent(userInds){
+  const twKey=`tw${selectedTW}`;
+  const realRows=userInds.map(ind=>{
+    const rv=localReal[ind.id]||{tw1:0,tw2:0,tw3:0,tw4:0};
+    const score=getScore(rv[twKey]||0,ind.target,ind.id);
+    const col=tlColor(score).color;
+    return `<tr>
+      <td style="color:#f8fafc">${ind.name}</td>
+      <td style="color:#64748b;font-size:12px">${ind.unit}</td>
+      <td style="color:#818cf8;font-weight:700">${ind.target}${ind.satuan}</td>
+      <td><input type="number" class="inpSm" value="${rv.tw1||0}" onchange="updateRealLocal('${ind.id}','tw1',this.value)"/></td>
+      <td><input type="number" class="inpSm" value="${rv.tw2||0}" onchange="updateRealLocal('${ind.id}','tw2',this.value)"/></td>
+      <td><input type="number" class="inpSm" value="${rv.tw3||0}" onchange="updateRealLocal('${ind.id}','tw3',this.value)"/></td>
+      <td><input type="number" class="inpSm" value="${rv.tw4||0}" onchange="updateRealLocal('${ind.id}','tw4',this.value)"/></td>
+      <td><span style="color:${col};font-size:13px;font-weight:800">${score.toFixed(0)}%</span></td>
+    </tr>`;
+  }).join('');
+
+  const finCards=localFin.map((fi,i)=>{
+    const pct=(fi.realisasi/fi.pagu)*100;
+    return `<div style="background:rgba(30,41,59,.6);border-radius:12px;padding:16px;margin-bottom:12px;border:1px solid rgba(99,102,241,.1)">
+      <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:12px">
+        <div><p style="color:#f8fafc;font-size:14px;font-weight:700;margin-bottom:2px">${fi.kegiatan}</p>
+        <p style="color:#64748b;font-size:12px">${fi.unit}</p></div>
+        ${tlBadge(pct)}
+      </div>
+      <div class="formGrid2">
+        <div><label class="formLabel">Pagu (Rp)</label><input type="number" class="inp" value="${fi.pagu}" onchange="updateFinLocal(${i},'pagu',this.value)" style="margin-top:4px"/></div>
+        <div><label class="formLabel">Realisasi (Rp)</label><input type="number" class="inp" value="${fi.realisasi}" onchange="updateFinLocal(${i},'realisasi',this.value)" style="margin-top:4px"/></div>
+      </div>
+      <div class="pbTrack" style="height:4px;margin-top:10px"><div class="pbFill" style="width:${Math.min(100,pct)}%;background:${tlColor(pct).color}"></div></div>
+      <p style="color:#64748b;font-size:11px;margin-top:4px">${pct.toFixed(1)}% • ${fmtRp(fi.realisasi)} / ${fmtRp(fi.pagu)}</p>
+    </div>`;
+  }).join('');
+
+  const issueRows=localIssues.map((iss,i)=>{
+    const stC=iss.status==='selesai'?'#22c55e':iss.status==='dalam proses'?'#fbbf24':'#ef4444';
+    const stB=iss.status==='selesai'?'rgba(34,197,94,.2)':iss.status==='dalam proses'?'rgba(234,179,8,.2)':'rgba(239,68,68,.2)';
+    return `<div style="background:rgba(15,23,42,.8);border:1px solid rgba(99,102,241,.12);border-radius:12px;padding:18px;margin-bottom:12px">
+      <div style="display:flex;justify-content:space-between;margin-bottom:8px">
+        <span style="color:#818cf8;font-size:12px;font-weight:700">${iss.unit} ${iss.indikator?'• '+iss.indikator:''}</span>
+        <div style="display:flex;gap:8px;align-items:center">
+          <select style="padding:4px 8px;border-radius:6px;border:none;font-size:11px;font-weight:700;background:${stB};color:${stC};cursor:pointer;outline:none" onchange="localIssues[${i}].status=this.value">
+            <option value="baru" ${iss.status==='baru'?'selected':''}>Baru</option>
+            <option value="dalam proses" ${iss.status==='dalam proses'?'selected':''}>Dalam Proses</option>
+            <option value="selesai" ${iss.status==='selesai'?'selected':''}>Selesai</option>
+          </select>
+          <button onclick="removeLocalIssue(${i})" style="background:rgba(239,68,68,.1);border:none;color:#fca5a5;padding:4px 10px;border-radius:6px;font-size:11px;cursor:pointer">✕</button>
+        </div>
+      </div>
+      <p style="color:#cbd5e1;font-size:13px;margin-bottom:6px"><strong>Masalah:</strong> ${iss.masalah}</p>
+      <p style="color:#94a3b8;font-size:12px;margin-bottom:4px"><strong>RTL:</strong> ${iss.rtl||'—'}</p>
+      ${iss.deadline?`<p style="color:#64748b;font-size:11px">📅 ${iss.deadline}</p>`:''}
+    </div>`;
+  }).join('');
+
+  const tabContent={
+    realisasi:`<div class="card"><p style="color:#94a3b8;font-size:13px;margin-bottom:20px">Input capaian per triwulan. Skor dihitung otomatis.</p>
+      <div style="overflow-x:auto"><table class="dataTable" style="min-width:700px">
+        <thead><tr><th>Indikator</th><th>Unit</th><th>Target</th><th>TW1</th><th>TW2</th><th>TW3</th><th>TW4</th><th>Skor TW${selectedTW}</th></tr></thead>
+        <tbody>${realRows}</tbody></table></div></div>`,
+    keuangan:`<div>${finCards}</div>`,
+    masalah:`<div>
+      <div class="card" style="margin-bottom:20px">
+        <div style="color:#f8fafc;font-size:14px;font-weight:700;margin-bottom:16px">➕ Tambah Masalah & RTL</div>
+        <div class="formGrid2" style="margin-bottom:12px">
+          <div><label class="formLabel">Unit</label><input class="inp" id="ni-unit" style="margin-top:4px"/></div>
+          <div><label class="formLabel">Kode Indikator</label><input class="inp" id="ni-ind" style="margin-top:4px"/></div>
+        </div>
+        <div style="margin-bottom:12px"><label class="formLabel">Masalah</label><textarea class="inp" id="ni-masalah" rows="2" style="margin-top:4px;resize:vertical"></textarea></div>
+        <div style="margin-bottom:12px"><label class="formLabel">RTL</label><textarea class="inp" id="ni-rtl" rows="2" style="margin-top:4px;resize:vertical"></textarea></div>
+        <div class="formGrid2" style="margin-bottom:16px">
+          <div><label class="formLabel">Deadline</label><input type="date" class="inp" id="ni-dl" style="margin-top:4px"/></div>
+          <div><label class="formLabel">Status</label><select class="inp" id="ni-status" style="margin-top:4px">
+            <option value="baru">Baru</option><option value="dalam proses">Dalam Proses</option><option value="selesai">Selesai</option>
+          </select></div>
+        </div>
+        <button onclick="addLocalIssue()" style="background:linear-gradient(135deg,#6366f1,#818cf8);border:none;color:#fff;padding:10px 20px;border-radius:10px;font-size:13px;font-weight:700;cursor:pointer">+ Tambahkan</button>
+      </div>
+      ${issueRows}</div>`
+  };
+
+  document.getElementById('page-input').innerHTML=`
+    <h2 class="sectionTitle">📥 Input Data Kinerja</h2>
+    <p class="sectionSub">Periode: ${getPeriodLabel(selectedYear,selectedTW)}</p>
+    <div class="tabBar">
+      <button class="tabBtn ${activeInputTab==='realisasi'?'active':''}" onclick="switchInputTab('realisasi',this)">📊 Realisasi Indikator</button>
+      <button class="tabBtn ${activeInputTab==='keuangan'?'active':''}" onclick="switchInputTab('keuangan',this)">💰 Keuangan</button>
+      <button class="tabBtn ${activeInputTab==='masalah'?'active':''}" onclick="switchInputTab('masalah',this)">⚠️ Masalah & RTL</button>
+    </div>
+    <div id="inputTabContent">${tabContent[activeInputTab]}</div>
+    <div style="margin-top:24px;display:flex;gap:12px;align-items:center">
+      <button class="btnSave" onclick="saveAllData()">💾 Simpan ke Firebase</button>
+      <span id="savedMsg" style="color:#22c55e;font-size:13px;font-weight:600;display:none">✅ Data tersimpan!</span>
+    </div>`;
+}
+
+function switchInputTab(tab){
+  activeInputTab=tab;
+  const role=currentProfile.role;
+  const myUnit=currentProfile.unit;
+  const userInds=role==='kadis'||role==='admin'?INDICATORS:INDICATORS.filter(i=>i.unit===myUnit||i.level===role);
+  renderInputContent(userInds);
+}
+
+function updateRealLocal(id,tw,val){
+  if(!localReal[id]) localReal[id]={tw1:0,tw2:0,tw3:0,tw4:0};
+  localReal[id][tw]=+val;
+}
+function updateFinLocal(i,field,val){localFin[i][field]=+val;}
+function addLocalIssue(){
+  const unit=document.getElementById('ni-unit').value.trim();
+  const masalah=document.getElementById('ni-masalah').value.trim();
+  if(!unit||!masalah){toast('Unit dan Masalah wajib diisi','error');return;}
+  localIssues.push({
+    unit,indikator:document.getElementById('ni-ind').value,
+    masalah,rtl:document.getElementById('ni-rtl').value,
+    deadline:document.getElementById('ni-dl').value,
+    status:document.getElementById('ni-status').value,
+    periodKey:getPeriodKey(selectedYear,selectedTW),
+    createdBy:currentProfile.name,
+  });
+  const userInds=currentProfile.role==='kadis'?INDICATORS:INDICATORS.filter(i=>i.unit===currentProfile.unit||i.level===currentProfile.role);
+  renderInputContent(userInds);
+}
+function removeLocalIssue(i){
+  localIssues.splice(i,1);
+  const userInds=currentProfile.role==='kadis'?INDICATORS:INDICATORS.filter(i=>i.unit===currentProfile.unit||i.level===currentProfile.role);
+  renderInputContent(userInds);
+}
+
+async function saveAllData(){
+  loading(true);
+  const key=getPeriodKey(selectedYear,selectedTW);
+  try{
+    await setRealizations(localReal);
+    await setFinance(localFin);
+    // Save issues
+    const existing=await getDocs(query(collection(db,'issues'),where('periodKey','==',key)));
+    for(const d of existing.docs) await deleteDoc(d.ref);
+    for(const iss of localIssues){
+      const{docId,...rest}=iss;
+      await addDoc(collection(db,'issues'),{...rest,periodKey:key,updatedAt:serverTimestamp()});
+    }
+    const msg=document.getElementById('savedMsg');
+    msg.style.display='inline';
+    setTimeout(()=>msg.style.display='none',3000);
+    toast('Data berhasil disimpan ke Firebase');
+  }catch(e){toast(e.message,'error');}
+  loading(false);
+}
+
+// =====================================================
+// REVIEW BERKALA (Evaluasi Berjenjang)
+// =====================================================
+async function renderReview(){
+  const role=currentProfile.role;
+  const myUnit=currentProfile.unit;
+  const myName=currentProfile.name;
+
+  // Tentukan relasi review berdasarkan role
+  // kadis -> bisa review semua kabid
+  // kabid -> bisa review semua kasi di bidangnya
+  // kasi -> hanya menerima review, bisa balas
+  // sekretariat -> bisa review subbag
+
+  document.getElementById('page-review').innerHTML=`
+    <h2 class="sectionTitle">📝 Review Berkala & Evaluasi Berjenjang</h2>
+    <p class="sectionSub">Komunikasi evaluasi tertulis antara pimpinan dan bawahan</p>
+    <div style="display:grid;grid-template-columns:320px 1fr;gap:20px;align-items:start">
+      <div>
+        <div class="card" style="margin-bottom:16px">
+          <div class="cardTitle">📋 Review Baru</div>
+          <div style="margin-bottom:12px">
+            <label class="formLabel">Bulan</label>
+            <select class="inp" id="rv-bulan" style="margin-top:4px">
+              ${['Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember']
+                .map((b,i)=>`<option value="${i+1}" ${i+1===TODAY.getMonth()+1?'selected':''}>${b}</option>`).join('')}
+            </select>
+          </div>
+          <div style="margin-bottom:12px">
+            <label class="formLabel">Tahun</label>
+            <select class="inp" id="rv-tahun" style="margin-top:4px">${buildYearOptions()}</select>
+          </div>
+          <div style="margin-bottom:12px">
+            <label class="formLabel">Kepada (Unit)</label>
+            <select class="inp" id="rv-to" style="margin-top:4px">
+              <option value="">-- Pilih Unit --</option>
+              ${getReviewTargets(role,myUnit).map(u=>`<option value="${u}">${u}</option>`).join('')}
+            </select>
+          </div>
+          <div style="margin-bottom:12px">
+            <label class="formLabel">Topik</label>
+            <input class="inp" id="rv-topik" placeholder="Mis: Capaian IDL TW2" style="margin-top:4px"/>
+          </div>
+          <div style="margin-bottom:16px">
+            <label class="formLabel">Catatan / Evaluasi</label>
+            <textarea class="inp" id="rv-catatan" rows="4" placeholder="Tulis catatan evaluasi..." style="margin-top:4px;resize:vertical"></textarea>
+          </div>
+          <button onclick="submitReview()" style="background:linear-gradient(135deg,#6366f1,#818cf8);border:none;color:#fff;padding:10px 18px;border-radius:10px;font-size:13px;font-weight:700;cursor:pointer;width:100%">📤 Kirim Review</button>
+        </div>
+        <div class="card">
+          <div class="cardTitle" style="margin-bottom:12px">🔍 Filter</div>
+          <div style="margin-bottom:8px">
+            <label class="formLabel">Tampilkan</label>
+            <select class="inp" id="rv-filter" style="margin-top:4px" onchange="loadReviews()">
+              <option value="all">Semua yang relevan</option>
+              <option value="sent">Saya kirim</option>
+              <option value="received">Saya terima</option>
+            </select>
+          </div>
+        </div>
+      </div>
+      <div id="reviewList"><div style="text-align:center;padding:40px;color:#64748b">⏳ Memuat review...</div></div>
+    </div>`;
+
+  loadReviews();
+}
+
+function getReviewTargets(role,unit){
+  if(role==='kadis') return Object.keys(ORG);
+  if(role==='sekretariat') return ['Subbag Umum & Kepegawaian','Subbag Keuangan & Aset','Subbag Perencanaan & Pelaporan'];
+  if(role==='kabid'){
+    const map={
+      'Bidang P2P':['Seksi P2PM','Seksi Surveilans & Imunisasi','Seksi PTM & Keswa'],
+      'Bidang Yankes':['Seksi Yankes Primer','Seksi Mutu & Akreditasi','Seksi Rujukan'],
+      'Bidang Kesmas':['Seksi Promkes','Seksi Kesga & Gizi','Seksi Kesling'],
+      'Bidang SDK':['Seksi Alkes & Fasyankes','Seksi SDMK','Seksi Kefarmasian'],
+    };
+    return map[unit]||[];
+  }
+  return [];
+}
+
+async function submitReview(){
+  const bulan=document.getElementById('rv-bulan').value;
+  const tahun=document.getElementById('rv-tahun').value;
+  const toUnit=document.getElementById('rv-to').value;
+  const topik=document.getElementById('rv-topik').value.trim();
+  const catatan=document.getElementById('rv-catatan').value.trim();
+  if(!toUnit||!topik||!catatan){toast('Semua field review wajib diisi','error');return;}
+  loading(true);
+  try{
+    await addDoc(collection(db,'reviews'),{
+      fromUnit:currentProfile.unit,
+      fromName:currentProfile.name,
+      fromRole:currentProfile.role,
+      toUnit,
+      topik,
+      catatan,
+      bulan:+bulan,
+      tahun:+tahun,
+      createdAt:serverTimestamp(),
+      replies:[],
+    });
+    document.getElementById('rv-topik').value='';
+    document.getElementById('rv-catatan').value='';
+    toast('Review berhasil dikirim');
+    loadReviews();
+  }catch(e){toast(e.message,'error');}
+  loading(false);
+}
+
+async function loadReviews(){
+  const el=document.getElementById('reviewList');
+  if(!el) return;
+  el.innerHTML=`<div style="text-align:center;padding:40px;color:#64748b">⏳ Memuat...</div>`;
+  const filterEl=document.getElementById('rv-filter');
+  const filter=filterEl?filterEl.value:'all';
+  const myUnit=currentProfile.unit;
+
+  let q;
+  if(filter==='sent') q=query(collection(db,'reviews'),where('fromUnit','==',myUnit),orderBy('createdAt','desc'));
+  else if(filter==='received') q=query(collection(db,'reviews'),where('toUnit','==',myUnit),orderBy('createdAt','desc'));
+  else {
+    // ambil semua yang relevan (sent or received)
+    const [snap1,snap2]=await Promise.all([
+      getDocs(query(collection(db,'reviews'),where('fromUnit','==',myUnit),orderBy('createdAt','desc'))),
+      getDocs(query(collection(db,'reviews'),where('toUnit','==',myUnit),orderBy('createdAt','desc'))),
+    ]);
+    const all=[...snap1.docs,...snap2.docs].map(d=>({...d.data(),docId:d.id}));
+    // Deduplicate
+    const seen=new Set();
+    const unique=all.filter(r=>{if(seen.has(r.docId)){return false;}seen.add(r.docId);return true;});
+    unique.sort((a,b)=>(b.createdAt?.seconds||0)-(a.createdAt?.seconds||0));
+    renderReviewList(unique);
+    return;
+  }
+  const snap=await getDocs(q);
+  const reviews=snap.docs.map(d=>({...d.data(),docId:d.id}));
+  renderReviewList(reviews);
+}
+
+function renderReviewList(reviews){
+  const el=document.getElementById('reviewList');
+  if(!el) return;
+  if(!reviews.length){el.innerHTML=`<div class="card" style="text-align:center;color:#64748b;padding:40px">Belum ada review.</div>`;return;}
+  const html=reviews.map(r=>{
+    const bulanNames=['','Januari','Februari','Maret','April','Mei','Juni','Juli','Agustus','September','Oktober','November','Desember'];
+    const periode=`${bulanNames[r.bulan]||r.bulan} ${r.tahun}`;
+    const repliesHtml=(r.replies||[]).map(rp=>`
+      <div style="background:rgba(99,102,241,.06);border:1px solid rgba(99,102,241,.15);border-radius:10px;padding:12px 14px;margin-top:10px">
+        <div style="display:flex;justify-content:space-between;margin-bottom:6px">
+          <span style="color:#818cf8;font-size:12px;font-weight:700">${rp.fromName} (${rp.fromUnit})</span>
+          <span style="color:#475569;font-size:11px">${fmtDate(rp.createdAt)}</span>
+        </div>
+        <p style="color:#cbd5e1;font-size:13px">${rp.text}</p>
+      </div>`).join('');
+
+    const canReply=currentProfile.unit===r.toUnit||currentProfile.unit===r.fromUnit;
+    return `<div class="card" style="margin-bottom:16px;border-left:3px solid #6366f1">
+      <div style="display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px">
+        <div>
+          <div style="color:#a78bfa;font-size:12px;font-weight:700;margin-bottom:4px">📅 ${periode} &nbsp;|&nbsp; ${r.fromName}</div>
+          <div style="color:#f8fafc;font-size:15px;font-weight:700">${r.topik}</div>
+          <div style="color:#64748b;font-size:12px;margin-top:2px">Dari: <span style="color:#94a3b8">${r.fromUnit}</span> → Kepada: <span style="color:#94a3b8">${r.toUnit}</span></div>
+        </div>
+        <span style="color:#64748b;font-size:11px">${fmtDate(r.createdAt)}</span>
+      </div>
+      <div style="background:rgba(30,41,59,.6);border-radius:10px;padding:14px;margin-bottom:12px">
+        <p style="color:#cbd5e1;font-size:14px;line-height:1.6">${r.catatan}</p>
+      </div>
+      ${repliesHtml}
+      ${canReply?`
+        <div style="margin-top:14px;display:flex;gap:8px">
+          <textarea class="inp" id="reply-${r.docId}" rows="2" placeholder="Tulis balasan..." style="flex:1;resize:none"></textarea>
+          <button onclick="sendReply('${r.docId}')" style="background:linear-gradient(135deg,#6366f1,#818cf8);border:none;color:#fff;padding:8px 16px;border-radius:10px;font-size:12px;font-weight:700;cursor:pointer;white-space:nowrap">📤 Balas</button>
+        </div>`:''}
+    </div>`;
+  }).join('');
+  el.innerHTML=html;
+}
+
+async function sendReply(docId){
+  const text=document.getElementById('reply-'+docId).value.trim();
+  if(!text){toast('Balasan tidak boleh kosong','error');return;}
+  loading(true);
+  try{
+    const ref=doc(db,'reviews',docId);
+    const snap=await getDoc(ref);
+    if(!snap.exists()) return;
+    const current=snap.data().replies||[];
+    current.push({
+      fromName:currentProfile.name,
+      fromUnit:currentProfile.unit,
+      fromRole:currentProfile.role,
+      text,
+      createdAt:new Date().toISOString(),
+    });
+    await updateDoc(ref,{replies:current});
+    toast('Balasan terkirim');
+    loadReviews();
+  }catch(e){toast(e.message,'error');}
+  loading(false);
+}
+
+// =====================================================
+// USER MANAGEMENT (Admin)
+// =====================================================
+async function renderUsers(){
+  if(currentProfile.role!=='admin'){
+    document.getElementById('page-users').innerHTML=`<div class="card" style="text-align:center;color:#ef4444;padding:40px">⛔ Akses ditolak.</div>`;
+    return;
+  }
+  document.getElementById('page-users').innerHTML=`<div style="text-align:center;padding:60px;color:#64748b">⏳ Memuat data...</div>`;
+  const users=await getAllUsers();
+
+  const rows=users.map(u=>`
+    <tr>
+      <td style="color:#f8fafc;font-weight:600">${roleIcon(u.role)} ${u.name}</td>
+      <td style="color:#64748b;font-size:12px">${u.email||'—'}</td>
+      <td>${tlBadge2(u.role)}</td>
+      <td style="color:#94a3b8;font-size:12px">${u.unit||'—'}</td>
+      <td>
+        <div style="display:flex;gap:6px">
+          <button class="btnEdit" onclick="editUserModal('${u.uid}')">✏️ Edit</button>
+          ${u.role!=='admin'?`<button class="btnDel" onclick="deleteUser('${u.uid}','${u.name}')">🗑️</button>`:''}
+        </div>
+      </td>
+    </tr>`).join('');
+
+  document.getElementById('page-users').innerHTML=`
+    <h2 class="sectionTitle">⚙️ Manajemen User</h2>
+    <p class="sectionSub">Kelola akun pengguna sistem. Akun admin dibuat langsung di Firebase Console.</p>
+    <div style="margin-bottom:20px">
+      <button onclick="addUserModal()" style="background:linear-gradient(135deg,#6366f1,#818cf8);border:none;color:#fff;padding:10px 20px;border-radius:10px;font-size:13px;font-weight:700;cursor:pointer">+ Tambah User Baru</button>
+      <span style="color:#64748b;font-size:12px;margin-left:12px">⚠️ User baru akan mendapat email verifikasi dari Firebase Auth</span>
+    </div>
+    <div class="card">
+      <div style="overflow-x:auto">
+        <table class="dataTable">
+          <thead><tr><th>Nama</th><th>Email</th><th>Role</th><th>Unit</th><th>Aksi</th></tr></thead>
+          <tbody>${rows||'<tr><td colspan="5" style="text-align:center;color:#64748b;padding:20px">Belum ada user</td></tr>'}</tbody>
+        </table>
+      </div>
+    </div>
+    <div class="card" style="margin-top:20px;border-color:rgba(234,179,8,.2)">
+      <div class="cardTitle" style="color:#fbbf24">📌 Panduan Setup Akun Admin</div>
+      <ol style="color:#94a3b8;font-size:13px;line-height:2;padding-left:20px">
+        <li>Buka <strong style="color:#f8fafc">Firebase Console → Authentication → Add User</strong></li>
+        <li>Masukkan email dan password admin</li>
+        <li>Salin UID yang muncul</li>
+        <li>Buka <strong style="color:#f8fafc">Firestore → Collection "users" → Add Document</strong></li>
+        <li>Gunakan UID sebagai Document ID</li>
+        <li>Isi field: <code style="color:#818cf8">name, email, role: "admin", unit: "Admin", color: "#a78bfa"</code></li>
+      </ol>
+    </div>`;
+}
+
+function tlBadge2(role){
+  const colors={admin:'#a78bfa',kadis:'#818cf8',kabid:'#60a5fa',kasi:'#34d399',staf:'#fbbf24',sekretariat:'#f97316'};
+  const c=colors[role]||'#64748b';
+  return `<span class="tlBadge" style="background:${c}15;color:${c};border:1px solid ${c}30">${role.toUpperCase()}</span>`;
+}
+
+function addUserModal(){
+  document.getElementById('userModalTitle').textContent='Tambah User Baru';
+  document.getElementById('userForm').dataset.mode='add';
+  document.getElementById('userForm').dataset.uid='';
+  document.getElementById('uf-name').value='';
+  document.getElementById('uf-email').value='';
+  document.getElementById('uf-pw').value='';
+  document.getElementById('uf-role').value='staf';
+  document.getElementById('uf-unit').value='';
+  document.getElementById('uf-color').value='#6366f1';
+  document.getElementById('uf-pw-row').style.display='block';
+  document.getElementById('userModal').style.display='flex';
+}
+
+async function editUserModal(uid){
+  const snap=await getDoc(doc(db,'users',uid));
+  if(!snap.exists()) return;
+  const u=snap.data();
+  document.getElementById('userModalTitle').textContent='Edit User';
+  document.getElementById('userForm').dataset.mode='edit';
+  document.getElementById('userForm').dataset.uid=uid;
+  document.getElementById('uf-name').value=u.name||'';
+  document.getElementById('uf-email').value=u.email||'';
+  document.getElementById('uf-pw').value='';
+  document.getElementById('uf-role').value=u.role||'staf';
+  document.getElementById('uf-unit').value=u.unit||'';
+  document.getElementById('uf-color').value=u.color||'#6366f1';
+  document.getElementById('uf-pw-row').style.display='none';
+  document.getElementById('userModal').style.display='flex';
+}
+
+async function saveUser(){
+  const form=document.getElementById('userForm');
+  const mode=form.dataset.mode;
+  const uid=form.dataset.uid;
+  const name=document.getElementById('uf-name').value.trim();
+  const email=document.getElementById('uf-email').value.trim();
+  const pw=document.getElementById('uf-pw').value;
+  const role=document.getElementById('uf-role').value;
+  const unit=document.getElementById('uf-unit').value;
+  const color=document.getElementById('uf-color').value;
+  if(!name||!email){toast('Nama dan email wajib diisi','error');return;}
+  if(mode==='add'&&!pw){toast('Password wajib diisi untuk user baru','error');return;}
+  loading(true);
+  try{
+    if(mode==='add'){
+      // Gunakan Cloud Function atau REST API untuk create user
+      // Karena client-side Firebase tidak bisa create user lain tanpa sign in
+      // Solusi: gunakan Admin REST API via fetch
+      const resp=await createFirebaseUser(email,pw,name,role,unit,color);
+      if(!resp.ok) throw new Error(await resp.text());
+    } else {
+      await updateDoc(doc(db,'users',uid),{name,email,role,unit,color});
+    }
+    closeModal('userModal');
+    toast('User berhasil '+(mode==='add'?'ditambahkan':'diperbarui'));
+    renderUsers();
+  }catch(e){toast(e.message,'error');}
+  loading(false);
+}
+
+// Karena Firebase Auth tidak memperbolehkan admin membuat user lain secara client-side,
+// kita gunakan pendekatan: buat user melalui REST API Firebase Auth
+// (Ini memerlukan Web API Key dari project Firebase)
+async function createFirebaseUser(email,pw,name,role,unit,color){
+  // Step 1: Buat auth user via REST
+  const apiKey=firebaseConfig.apiKey;
+  const resp=await fetch(`https://identitytoolkit.googleapis.com/v1/accounts:signUp?key=${apiKey}`,{
+    method:'POST',
+    headers:{'Content-Type':'application/json'},
+    body:JSON.stringify({email,password:pw,returnSecureToken:false})
+  });
+  const data=await resp.json();
+  if(data.error) throw new Error(data.error.message);
+  const newUid=data.localId;
+  // Step 2: Simpan profil ke Firestore
+  await setDoc(doc(db,'users',newUid),{name,email,role,unit,color,createdAt:serverTimestamp(),createdBy:currentProfile.name});
+  return {ok:true};
+}
+
+async function deleteUser(uid,name){
+  if(!confirm(`Hapus user "${name}"? Akun Firebase Auth tetap ada dan perlu dihapus manual di console.`)) return;
+  loading(true);
+  try{
+    await deleteDoc(doc(db,'users',uid));
+    toast(`Profil ${name} dihapus. Hapus auth di Firebase Console jika diperlukan.`);
+    renderUsers();
+  }catch(e){toast(e.message,'error');}
+  loading(false);
+}
+
+// =====================================================
+// MODAL HELPERS
+// =====================================================
+function closeModal(id){document.getElementById(id).style.display='none';}
+window.closeModal=closeModal;
+window.doLogin=doLogin;
+window.doLogout=doLogout;
+window.changePeriod=changePeriod;
+window.switchNav=switchNav;
+window.switchInputTab=switchInputTab;
+window.updateRealLocal=updateRealLocal;
+window.updateFinLocal=updateFinLocal;
+window.addLocalIssue=addLocalIssue;
+window.removeLocalIssue=removeLocalIssue;
+window.saveAllData=saveAllData;
+window.addStaffModal=addStaffModal;
+window.editStaffModal=editStaffModal;
+window.saveStaff=saveStaff;
+window.deleteStaff=deleteStaff;
+window.addUserModal=addUserModal;
+window.editUserModal=editUserModal;
+window.saveUser=saveUser;
+window.deleteUser=deleteUser;
+window.submitReview=submitReview;
+window.sendReply=sendReply;
+window.loadReviews=loadReviews;
+</script>
+
+<style>
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700;800&family=IBM+Plex+Mono:wght@500&display=swap');
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:'IBM Plex Sans',system-ui,sans-serif;background:#060b14;color:#f8fafc;min-height:100vh}
+input,select,textarea,button{font-family:inherit}
+::-webkit-scrollbar{width:5px;height:5px}
+::-webkit-scrollbar-track{background:#0a1628}
+::-webkit-scrollbar-thumb{background:#1e3a5f;border-radius:3px}
+
+/* TOAST */
+#toast{position:fixed;top:24px;right:24px;padding:12px 20px;border-radius:10px;color:#fff;font-size:13px;font-weight:700;z-index:9999;display:none;box-shadow:0 8px 32px rgba(0,0,0,.4)}
+
+/* LOADING */
+#loadingOverlay{position:fixed;inset:0;background:rgba(6,11,20,.8);z-index:9998;display:none;align-items:center;justify-content:center}
+.spinner{width:48px;height:48px;border:3px solid rgba(99,102,241,.2);border-top-color:#6366f1;border-radius:50%;animation:spin .8s linear infinite}
+@keyframes spin{to{transform:rotate(360deg)}}
+
+/* LOGIN */
+#loginPage{min-height:100vh;display:flex;align-items:center;justify-content:center;background:linear-gradient(135deg,#0a0a1a,#0d1b2a,#0a0a1a);position:relative;overflow:hidden}
+#loginPage::before{content:'';position:absolute;inset:0;background-image:linear-gradient(rgba(99,102,241,.04) 1px,transparent 1px),linear-gradient(90deg,rgba(99,102,241,.04) 1px,transparent 1px);background-size:40px 40px}
+.glow1{position:absolute;top:20%;left:15%;width:300px;height:300px;border-radius:50%;background:radial-gradient(circle,rgba(99,102,241,.12),transparent 70%);filter:blur(40px);pointer-events:none}
+.glow2{position:absolute;bottom:20%;right:15%;width:250px;height:250px;border-radius:50%;background:radial-gradient(circle,rgba(52,211,153,.1),transparent 70%);filter:blur(40px);pointer-events:none}
+.loginBox{position:relative;z-index:1;background:rgba(15,23,42,.92);border:1px solid rgba(99,102,241,.25);border-radius:20px;padding:48px 40px;width:100%;max-width:440px;box-shadow:0 25px 80px rgba(0,0,0,.6)}
+.loginIcon{display:inline-flex;align-items:center;justify-content:center;width:72px;height:72px;border-radius:20px;background:linear-gradient(135deg,#6366f1,#818cf8);box-shadow:0 8px 32px rgba(99,102,241,.4);font-size:32px;margin-bottom:20px}
+.formLabel{display:block;color:#94a3b8;font-size:11px;font-weight:700;letter-spacing:.05em;text-transform:uppercase;margin-bottom:6px}
+.formInput,.inp{width:100%;padding:10px 14px;border-radius:10px;border:1px solid rgba(99,102,241,.25);background:rgba(30,41,59,.8);color:#f8fafc;font-size:14px;outline:none;transition:border .2s}
+.formInput:focus,.inp:focus{border-color:rgba(99,102,241,.6)}
+select.formInput,select.inp{appearance:none}
+.inpSm{padding:6px 8px;border-radius:8px;border:1px solid rgba(99,102,241,.25);background:rgba(30,41,59,.8);color:#f8fafc;font-size:13px;outline:none;width:70px;text-align:center}
+.passWrap{position:relative}
+.passToggle{position:absolute;right:12px;top:50%;transform:translateY(-50%);background:none;border:none;color:#94a3b8;cursor:pointer;font-size:16px}
+.btnLogin{width:100%;padding:14px;border-radius:10px;border:none;background:linear-gradient(135deg,#6366f1,#818cf8);color:#fff;font-size:15px;font-weight:800;cursor:pointer;box-shadow:0 4px 20px rgba(99,102,241,.4);transition:opacity .2s}
+.btnLogin:hover{opacity:.9}
+
+/* APP */
+#appPage{display:none;min-height:100vh}
+.sidebar{width:225px;min-height:100vh;background:rgba(10,22,40,.97);border-right:1px solid rgba(99,102,241,.12);padding:24px 16px;display:flex;flex-direction:column;position:sticky;top:0;height:100vh;overflow-y:auto;flex-shrink:0}
+.sidebarLogo{margin-bottom:24px;padding-bottom:20px;border-bottom:1px solid rgba(99,102,241,.12);display:flex;align-items:center;gap:10px}
+.sideLogoIcon{width:40px;height:40px;border-radius:10px;background:linear-gradient(135deg,#6366f1,#818cf8);display:flex;align-items:center;justify-content:center;font-size:18px;flex-shrink:0}
+#userCard{border-radius:10px;padding:12px 14px;margin-bottom:20px}
+#userAvatar{width:36px;height:36px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:18px;margin-bottom:8px}
+.navBtn{width:100%;text-align:left;padding:10px 14px;border-radius:10px;border:none;cursor:pointer;margin-bottom:4px;display:flex;align-items:center;gap:10px;font-size:13px;font-weight:500;transition:all .15s;border-left:2px solid transparent;background:transparent;color:#64748b}
+.navBtn:hover{background:rgba(99,102,241,.08);color:#94a3b8}
+.navBtn.active{background:linear-gradient(135deg,rgba(99,102,241,.2),rgba(129,140,248,.1));color:#818cf8;font-weight:700;border-left-color:#818cf8}
+.navIcon{font-size:16px;flex-shrink:0}
+.btnLogout{width:100%;padding:10px 14px;border-radius:10px;border:1px solid rgba(239,68,68,.2);background:rgba(239,68,68,.06);color:#fca5a5;font-size:12px;font-weight:600;cursor:pointer;display:flex;align-items:center;gap:8px;margin-top:16px}
+
+/* PERIOD SELECTOR */
+.periodBar{background:rgba(15,23,42,.8);border:1px solid rgba(99,102,241,.15);border-radius:12px;padding:10px 18px;display:flex;align-items:center;gap:12px}
+.periodBar select{background:rgba(30,41,59,.8);border:1px solid rgba(99,102,241,.2);color:#f8fafc;padding:6px 10px;border-radius:8px;font-size:13px;font-weight:600;outline:none;cursor:pointer}
+
+/* MAIN */
+.mainContent{flex:1;padding:28px 32px;overflow-x:hidden;min-width:0}
+.topBar{display:flex;justify-content:space-between;align-items:center;margin-bottom:24px;flex-wrap:gap}
+.sectionTitle{color:#f8fafc;font-size:22px;font-weight:800;margin-bottom:4px}
+.sectionSub{color:#64748b;font-size:13px;margin-bottom:24px}
+
+/* CARDS */
+.metricGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:16px;margin-bottom:24px}
+.metricCard{background:rgba(15,23,42,.8);border-radius:16px;padding:20px 22px;border:1px solid rgba(99,102,241,.08);border-left:3px solid}
+.lbl{color:#64748b;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;margin-bottom:8px}
+.val{font-size:28px;font-weight:800;letter-spacing:-1px;margin-bottom:4px}
+.sub{color:#64748b;font-size:12px}
+.metricIcon{font-size:28px;opacity:.7}
+.twoCol{display:grid;grid-template-columns:1fr 1fr;gap:20px;margin-bottom:20px}
+.card{background:rgba(15,23,42,.8);border:1px solid rgba(99,102,241,.12);border-radius:16px;padding:22px}
+.cardTitle{color:#f8fafc;font-size:15px;font-weight:700;margin-bottom:18px}
+.tlBadge{font-size:11px;font-weight:700;padding:3px 10px;border-radius:20px;white-space:nowrap}
+
+/* PROGRESS */
+.pbRow{margin-bottom:14px}
+.pbLabel{display:flex;justify-content:space-between;margin-bottom:6px}
+.pbLabel span:first-child{color:#cbd5e1;font-size:13px}
+.pbTrack{height:6px;background:rgba(255,255,255,.06);border-radius:6px;overflow:hidden}
+.pbFill{height:100%;border-radius:6px;transition:width .6s ease}
+
+/* TABLE */
+.dataTable{border-collapse:collapse;width:100%}
+.dataTable thead tr{border-bottom:1px solid rgba(255,255,255,.06)}
+.dataTable th{color:#64748b;font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.05em;padding:10px 12px;text-align:left}
+.dataTable tbody tr{border-bottom:1px solid rgba(255,255,255,.04)}
+.dataTable td{padding:10px 12px;font-size:13px;vertical-align:middle}
+
+/* TABS */
+.tabBar{display:flex;gap:4px;margin-bottom:20px;background:rgba(15,23,42,.8);padding:5px;border-radius:12px;border:1px solid rgba(99,102,241,.12);width:fit-content}
+.tabBtn{padding:8px 18px;border-radius:8px;border:none;cursor:pointer;font-size:13px;font-weight:600;transition:all .2s;background:transparent;color:#64748b}
+.tabBtn.active{background:linear-gradient(135deg,#6366f1,#818cf8);color:#fff}
+
+/* ISSUE CARD */
+.issueCard{background:rgba(239,68,68,.06);border:1px solid rgba(239,68,68,.15);border-radius:10px;padding:12px 14px;margin-bottom:10px}
+
+/* CASCADING */
+.cascadeLevel{margin-bottom:24px}
+.cascadeLevelHeader{display:flex;align-items:center;gap:12px;margin-bottom:14px}
+.cascadeLevelBar{width:3px;height:32px;border-radius:2px;flex-shrink:0}
+.cascadeCards{display:grid;grid-template-columns:repeat(auto-fill,minmax(280px,1fr));gap:12px;padding-left:20px}
+.cascadeCard{background:rgba(15,23,42,.8);border-radius:12px;padding:16px;border-left:3px solid}
+
+/* STAFF */
+.staffSection{background:rgba(15,23,42,.8);border-radius:16px;padding:22px;margin-bottom:20px}
+.staffHeader{display:flex;justify-content:space-between;align-items:center;margin-bottom:18px}
+
+/* BUTTONS */
+.btnSave{background:linear-gradient(135deg,#22c55e,#16a34a);border:none;color:#fff;padding:12px 28px;border-radius:10px;font-size:14px;font-weight:700;cursor:pointer;box-shadow:0 4px 16px rgba(34,197,94,.3)}
+.btnAdd{border-radius:8px;font-size:12px;font-weight:700;cursor:pointer;padding:8px 16px;border:none}
+.btnEdit{background:rgba(99,102,241,.1);border:1px solid rgba(99,102,241,.3);color:#818cf8;padding:5px 12px;border-radius:6px;font-size:11px;cursor:pointer;font-weight:600}
+.btnDel{background:rgba(239,68,68,.1);border:1px solid rgba(239,68,68,.3);color:#fca5a5;padding:5px 12px;border-radius:6px;font-size:11px;cursor:pointer}
+
+/* FORM HELPERS */
+.formGrid2{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.formGrid3{display:grid;grid-template-columns:1fr 1fr 1fr;gap:12px}
+
+/* MODAL */
+.modal{position:fixed;inset:0;background:rgba(6,11,20,.85);z-index:9000;display:none;align-items:center;justify-content:center;padding:20px}
+.modalBox{background:#0f172a;border:1px solid rgba(99,102,241,.25);border-radius:20px;padding:32px;width:100%;max-width:520px;max-height:90vh;overflow-y:auto;box-shadow:0 25px 80px rgba(0,0,0,.6)}
+.modalTitle{color:#f8fafc;font-size:18px;font-weight:800;margin-bottom:24px}
+.modalFooter{display:flex;gap:10px;margin-top:20px}
+.btnPrimary{background:linear-gradient(135deg,#6366f1,#818cf8);border:none;color:#fff;padding:10px 24px;border-radius:10px;font-size:14px;font-weight:700;cursor:pointer}
+.btnSecondary{background:rgba(255,255,255,.06);border:1px solid rgba(255,255,255,.1);color:#94a3b8;padding:10px 20px;border-radius:10px;font-size:14px;font-weight:600;cursor:pointer}
+</style>
+</head>
+<body>
+
+<!-- TOAST -->
+<div id="toast"></div>
+
+<!-- LOADING -->
+<div id="loadingOverlay"><div class="spinner"></div></div>
+
+<!-- ========== LOGIN ========== -->
+<div id="loginPage">
+  <div class="glow1"></div><div class="glow2"></div>
+  <div class="loginBox">
+    <div style="text-align:center;margin-bottom:32px">
+      <div class="loginIcon">🏥</div>
+      <div style="color:#f8fafc;font-size:22px;font-weight:800;letter-spacing:-.5px;margin-bottom:4px">SIMKINERJA</div>
+      <div style="color:#6366f1;font-size:13px;font-weight:700">Dinkes Kabupaten Lima Puluh Kota</div>
+    </div>
+    <div style="margin-bottom:16px">
+      <label class="formLabel">Email</label>
+      <input type="email" id="inpEmail" class="formInput" placeholder="email@dinkes50kota.go.id" onkeydown="if(event.key==='Enter')doLogin()"/>
+    </div>
+    <div style="margin-bottom:24px">
+      <label class="formLabel">Password</label>
+      <div class="passWrap">
+        <input type="password" id="inpPass" class="formInput" placeholder="Password" onkeydown="if(event.key==='Enter')doLogin()"/>
+        <button class="passToggle" onclick="const i=document.getElementById('inpPass');i.type=i.type==='password'?'text':'password'">👁</button>
+      </div>
+    </div>
+    <button class="btnLogin" onclick="doLogin()">MASUK KE SISTEM →</button>
+    <p style="text-align:center;color:#475569;font-size:12px;margin-top:20px">Dinas Kesehatan Kabupaten Lima Puluh Kota • 2025</p>
+  </div>
+</div>
+
+<!-- ========== APP ========== -->
+<div id="appPage" style="display:none;flex-direction:row;min-height:100vh">
+
+  <!-- SIDEBAR -->
+  <div class="sidebar">
+    <div class="sidebarLogo">
+      <div class="sideLogoIcon">🏥</div>
+      <div><p style="color:#f8fafc;font-size:12px;font-weight:800">SIMKINERJA</p><p style="color:#6366f1;font-size:10px;font-weight:700">KAB. 50 KOTA</p></div>
+    </div>
+    <div id="userCard">
+      <div id="userAvatar" style="width:36px;height:36px;border-radius:8px;display:flex;align-items:center;justify-content:center;font-size:18px;margin-bottom:8px">👤</div>
+      <div id="userName" style="color:#f8fafc;font-size:12px;font-weight:700;line-height:1.3;margin-bottom:2px">—</div>
+      <div id="userRole" style="font-size:10px;font-weight:700;text-transform:uppercase;letter-spacing:.04em;margin-bottom:2px">—</div>
+      <div id="userUnit" style="color:#475569;font-size:10px">—</div>
+    </div>
+    <nav id="sideNav"></nav>
+    <button class="btnLogout" onclick="doLogout()">🚪 <span>Keluar</span></button>
+  </div>
+
+  <!-- MAIN CONTENT -->
+  <div class="mainContent">
+    <!-- TOP BAR -->
+    <div class="topBar" style="display:flex;justify-content:space-between;align-items:center;flex-wrap:wrap;gap:12px;margin-bottom:24px">
+      <div>
+        <p style="color:#475569;font-size:12px;margin-bottom:4px">Selamat datang,</p>
+        <p id="topName" style="color:#f8fafc;font-size:18px;font-weight:800">—</p>
+      </div>
+      <div class="periodBar">
+        <span style="color:#64748b;font-size:12px;font-weight:600">📅 Periode:</span>
+        <select id="selYear" onchange="changePeriod()" style="background:rgba(30,41,59,.8);border:1px solid rgba(99,102,241,.2);color:#f8fafc;padding:6px 10px;border-radius:8px;font-size:13px;font-weight:600;outline:none;cursor:pointer"></select>
+        <select id="selTW" onchange="changePeriod()" style="background:rgba(30,41,59,.8);border:1px solid rgba(99,102,241,.2);color:#f8fafc;padding:6px 10px;border-radius:8px;font-size:13px;font-weight:600;outline:none;cursor:pointer"></select>
+        <span id="periodLabel" style="color:#818cf8;font-size:13px;font-weight:700"></span>
+      </div>
+    </div>
+
+    <!-- PAGES -->
+    <div id="page-dashboard"></div>
+    <div id="page-cascading" style="display:none"></div>
+    <div id="page-individu" style="display:none"></div>
+    <div id="page-input" style="display:none"></div>
+    <div id="page-review" style="display:none"></div>
+    <div id="page-users" style="display:none"></div>
+  </div>
+</div>
+
+<!-- ========== MODAL STAF ========== -->
+<div id="staffModal" class="modal">
+  <div class="modalBox">
+    <div id="modalTitle" class="modalTitle">Tambah Staf</div>
+    <form id="staffForm" onsubmit="return false">
+      <div class="formGrid2" style="margin-bottom:14px">
+        <div><label class="formLabel">Nama Lengkap</label><input class="inp" id="sf-name" style="margin-top:6px" placeholder="Nama"/></div>
+        <div><label class="formLabel">NIP</label><input class="inp" id="sf-nip" style="margin-top:6px" placeholder="NIP"/></div>
+      </div>
+      <div style="margin-bottom:14px"><label class="formLabel">Jabatan</label><input class="inp" id="sf-jab" style="margin-top:6px" placeholder="Jabatan fungsional"/></div>
+      <div class="formGrid2" style="margin-bottom:14px">
+        <div><label class="formLabel">Capaian</label><input type="number" class="inp" id="sf-cap" value="0" style="margin-top:6px"/></div>
+        <div><label class="formLabel">Target</label><input type="number" class="inp" id="sf-tar" value="90" style="margin-top:6px"/></div>
+      </div>
+      <div class="modalFooter">
+        <button class="btnPrimary" onclick="saveStaff()">💾 Simpan</button>
+        <button class="btnSecondary" onclick="closeModal('staffModal')">Batal</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<!-- ========== MODAL USER ========== -->
+<div id="userModal" class="modal">
+  <div class="modalBox">
+    <div id="userModalTitle" class="modalTitle">Tambah User</div>
+    <form id="userForm" onsubmit="return false">
+      <div style="margin-bottom:14px"><label class="formLabel">Nama Lengkap</label><input class="inp" id="uf-name" style="margin-top:6px" placeholder="Nama"/></div>
+      <div style="margin-bottom:14px"><label class="formLabel">Email (digunakan untuk login)</label><input type="email" class="inp" id="uf-email" style="margin-top:6px" placeholder="email@domain.com"/></div>
+      <div id="uf-pw-row" style="margin-bottom:14px"><label class="formLabel">Password Awal</label><input type="password" class="inp" id="uf-pw" style="margin-top:6px" placeholder="Min. 6 karakter"/></div>
+      <div class="formGrid2" style="margin-bottom:14px">
+        <div><label class="formLabel">Role</label>
+          <select class="inp" id="uf-role" style="margin-top:6px">
+            <option value="staf">Staf</option>
+            <option value="kasi">Kepala Seksi</option>
+            <option value="kabid">Kepala Bidang</option>
+            <option value="sekretariat">Sekretariat</option>
+            <option value="kadis">Kepala Dinas</option>
+            <option value="admin">Admin</option>
+          </select>
+        </div>
+        <div><label class="formLabel">Warna Akun</label><input type="color" id="uf-color" value="#6366f1" style="margin-top:6px;width:100%;height:42px;border-radius:8px;border:1px solid rgba(99,102,241,.3);background:rgba(30,41,59,.8);cursor:pointer;padding:2px"/></div>
+      </div>
+      <div style="margin-bottom:14px"><label class="formLabel">Unit / Bagian</label>
+        <select class="inp" id="uf-unit" style="margin-top:6px">
+          <option value="">-- Pilih Unit --</option>
+          <option value="Kepala Dinas">Kepala Dinas</option>
+          <option value="Sekretariat">Sekretariat</option>
+          <option value="Bidang P2P">Bidang P2P</option>
+          <option value="Seksi P2PM">Seksi P2PM</option>
+          <option value="Seksi Surveilans &amp; Imunisasi">Seksi Surveilans &amp; Imunisasi</option>
+          <option value="Seksi PTM &amp; Keswa">Seksi PTM &amp; Keswa</option>
+          <option value="Bidang Yankes">Bidang Yankes</option>
+          <option value="Seksi Yankes Primer">Seksi Yankes Primer</option>
+          <option value="Seksi Mutu &amp; Akreditasi">Seksi Mutu &amp; Akreditasi</option>
+          <option value="Seksi Rujukan">Seksi Rujukan</option>
+          <option value="Bidang Kesmas">Bidang Kesmas</option>
+          <option value="Seksi Promkes">Seksi Promkes</option>
+          <option value="Seksi Kesga &amp; Gizi">Seksi Kesga &amp; Gizi</option>
+          <option value="Seksi Kesling">Seksi Kesling</option>
+          <option value="Bidang SDK">Bidang SDK</option>
+          <option value="Seksi Alkes &amp; Fasyankes">Seksi Alkes &amp; Fasyankes</option>
+          <option value="Seksi SDMK">Seksi SDMK</option>
+          <option value="Seksi Kefarmasian">Seksi Kefarmasian</option>
+          <option value="Subbag Umum &amp; Kepegawaian">Subbag Umum &amp; Kepegawaian</option>
+          <option value="Subbag Keuangan &amp; Aset">Subbag Keuangan &amp; Aset</option>
+          <option value="Subbag Perencanaan &amp; Pelaporan">Subbag Perencanaan &amp; Pelaporan</option>
+        </select>
+      </div>
+      <div style="background:rgba(234,179,8,.08);border:1px solid rgba(234,179,8,.2);border-radius:10px;padding:12px;margin-bottom:16px">
+        <p style="color:#fbbf24;font-size:12px;font-weight:700;margin-bottom:4px">⚠️ Perhatian</p>
+        <p style="color:#94a3b8;font-size:12px">User baru akan dibuat via Firebase Auth REST API. Pastikan Web API Key sudah dikonfigurasi dengan benar. Password dapat diubah oleh user setelah login pertama.</p>
+      </div>
+      <div class="modalFooter">
+        <button class="btnPrimary" onclick="saveUser()">💾 Simpan User</button>
+        <button class="btnSecondary" onclick="closeModal('userModal')">Batal</button>
+      </div>
+    </form>
+  </div>
+</div>
+
+<script type="module">
+// Init period selector setelah halaman load
+const selYear=document.getElementById('selYear');
+const selTW=document.getElementById('selTW');
+const TODAY=new Date();
+const CY=TODAY.getFullYear();
+const CTW=Math.ceil((TODAY.getMonth()+1)/3);
+for(let y=2024;y<=CY+1;y++){
+  const o=document.createElement('option');
+  o.value=y;o.textContent=y;if(y===CY) o.selected=true;
+  selYear.appendChild(o);
+}
+for(let t=1;t<=4;t++){
+  const o=document.createElement('option');
+  o.value=t;o.textContent='Triwulan '+t;if(t===CTW) o.selected=true;
+  selTW.appendChild(o);
+}
+document.getElementById('periodLabel').textContent=`Triwulan ${CTW} — ${CY}`;
+</script>
+
+</body>
+</html>
