@@ -145,7 +145,11 @@ function pb(label,score,sub=''){
 function fmtRp(n){return new Intl.NumberFormat('id-ID',{style:'currency',currency:'IDR',maximumFractionDigits:0}).format(n);}
 function fmtDate(ts){
   if(!ts) return '—';
-  const d=ts.toDate?ts.toDate():new Date(ts);
+  let d;
+  if(ts.toDate) d=ts.toDate();
+  else if(ts.seconds) d=new Date(ts.seconds*1000);
+  else d=new Date(ts);
+  if(isNaN(d.getTime())) return '—';
   return d.toLocaleDateString('id-ID',{day:'2-digit',month:'short',year:'numeric',hour:'2-digit',minute:'2-digit'});
 }
 function toast(msg,type='success'){
@@ -922,6 +926,7 @@ async function submitReview(){
       bulan:+bulan,
       tahun:+tahun,
       createdAt:serverTimestamp(),
+      createdAtMs:Date.now(),
       replies:[],
     });
     document.getElementById('rv-topik').value='';
@@ -939,27 +944,58 @@ async function loadReviews(){
   const filterEl=document.getElementById('rv-filter');
   const filter=filterEl?filterEl.value:'all';
   const myUnit=currentProfile.unit;
+  const myRole=currentProfile.role;
 
-  let q;
-  if(filter==='sent') q=query(collection(db,'reviews'),where('fromUnit','==',myUnit),orderBy('createdAt','desc'));
-  else if(filter==='received') q=query(collection(db,'reviews'),where('toUnit','==',myUnit),orderBy('createdAt','desc'));
-  else {
-    // ambil semua yang relevan (sent or received)
-    const [snap1,snap2]=await Promise.all([
-      getDocs(query(collection(db,'reviews'),where('fromUnit','==',myUnit),orderBy('createdAt','desc'))),
-      getDocs(query(collection(db,'reviews'),where('toUnit','==',myUnit),orderBy('createdAt','desc'))),
-    ]);
-    const all=[...snap1.docs,...snap2.docs].map(d=>({...d.data(),docId:d.id}));
-    // Deduplicate
-    const seen=new Set();
-    const unique=all.filter(r=>{if(seen.has(r.docId)){return false;}seen.add(r.docId);return true;});
-    unique.sort((a,b)=>(b.createdAt?.seconds||0)-(a.createdAt?.seconds||0));
-    renderReviewList(unique);
-    return;
+  try{
+    // Ambil semua reviews tanpa orderBy (hindari composite index)
+    // lalu filter & sort di client-side
+    let allReviews=[];
+
+    if(filter==='sent'){
+      const snap=await getDocs(query(collection(db,'reviews'),where('fromUnit','==',myUnit)));
+      allReviews=snap.docs.map(d=>({...d.data(),docId:d.id}));
+    } else if(filter==='received'){
+      const snap=await getDocs(query(collection(db,'reviews'),where('toUnit','==',myUnit)));
+      allReviews=snap.docs.map(d=>({...d.data(),docId:d.id}));
+    } else {
+      // Kadis: lihat semua review yang dikirim ke bawahan atau dikirim sendiri
+      // Kabid: lihat review yang dikirim atau diterima di lingkup bidangnya
+      // Kasi: lihat review yang diterima
+      const [snap1,snap2]=await Promise.all([
+        getDocs(query(collection(db,'reviews'),where('fromUnit','==',myUnit))),
+        getDocs(query(collection(db,'reviews'),where('toUnit','==',myUnit))),
+      ]);
+      const seen=new Set();
+      const merged=[...snap1.docs,...snap2.docs];
+      merged.forEach(d=>{
+        if(!seen.has(d.id)){seen.add(d.id);allReviews.push({...d.data(),docId:d.id});}
+      });
+
+      // Kadis juga bisa lihat semua review antar kabid-kasi
+      if(myRole==='kadis'){
+        const snapAll=await getDocs(collection(db,'reviews'));
+        snapAll.docs.forEach(d=>{
+          if(!seen.has(d.id)){seen.add(d.id);allReviews.push({...d.data(),docId:d.id});}
+        });
+      }
+    }
+
+    // Sort by createdAt descending (client-side)
+    allReviews.sort((a,b)=>{
+      const ta=a.createdAtMs||a.createdAt?.seconds*1000||a.createdAt?.toMillis?.()||0;
+      const tb=b.createdAtMs||b.createdAt?.seconds*1000||b.createdAt?.toMillis?.()||0;
+      return tb-ta;
+    });
+
+    renderReviewList(allReviews);
+  } catch(e){
+    console.error('loadReviews error:',e);
+    if(el) el.innerHTML=`<div class="card" style="color:#fca5a5;padding:20px">
+      <p style="font-weight:700;margin-bottom:8px">⚠️ Gagal memuat review</p>
+      <p style="font-size:12px;color:#94a3b8">${e.message}</p>
+      <p style="font-size:12px;color:#64748b;margin-top:8px">Jika error "requires an index", buka link di console browser untuk membuat index otomatis.</p>
+    </div>`;
   }
-  const snap=await getDocs(q);
-  const reviews=snap.docs.map(d=>({...d.data(),docId:d.id}));
-  renderReviewList(reviews);
 }
 
 function renderReviewList(reviews){
